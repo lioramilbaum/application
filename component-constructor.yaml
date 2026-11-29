@@ -22,7 +22,7 @@ components:
         version: ${VERSION}
         access:
           type: OCIImage/v1
-          imageReference: docker.io/library/nginx:1.31-alpine@sha256:e68702efeaad0be9ced2b4d1cedb62cd15f5d51865d913955a883f653cd9e117
+          imageReference: docker.io/library/nginx:1.31-alpine@sha256:54845972134f849c623fe5cfbedee7e1d35a5708c84a4f36bf9471a9b7aa673d
       - name: hello-world-image
         extraIdentity:
           architecture: arm64
@@ -30,7 +30,7 @@ components:
         version: ${VERSION}
         access:
           type: OCIImage/v1
-          imageReference: docker.io/library/nginx:1.31-alpine@sha256:d9c353d322c3c8bf7247f2c432e5dedc82792bd6c361589cf6b4b9aef5eae29c
+          imageReference: docker.io/library/nginx:1.31-alpine@sha256:0479a5870f142f22fef1c11983253f4dee7fb63ed3e5483e751950493cd7812d
       - name: hello-world-manifests
         type: blob
         version: ${VERSION}
