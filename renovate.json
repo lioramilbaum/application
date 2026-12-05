@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>lioramilbaum/renovate-config"],
+  "extends": ["local>lioramilbaum/renovate-config"],
   "packageRules": [
     {
       "description": "kind node image bumps must stay within the node images the pinned kind release supports",
