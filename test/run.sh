@@ -1833,8 +1833,8 @@ test_renovate_groups_flux_updates() {
   jq empty "$rv" || die "renovate.json is not valid JSON"
 
   # Verify the global preset that groups all deps is still present
-  jq -e '[.extends[] | select(startswith("github>lioramilbaum/renovate-config"))] | length >= 1' "$rv" > /dev/null \
-    || die "renovate.json no longer extends github>lioramilbaum/renovate-config"
+  jq -e '[.extends[] | select(startswith("local>lioramilbaum/renovate-config"))] | length >= 1' "$rv" > /dev/null \
+    || die "renovate.json no longer extends local>lioramilbaum/renovate-config"
 
   # Collect all fluxcd/flux2 managers
   local flux_managers
@@ -1851,7 +1851,7 @@ test_renovate_groups_flux_updates() {
   [[ "$digest_count" -eq 2 ]] || die "expected 2 Flux digest managers (github-release-attachments), got $digest_count"
 
   # Grouping of all fluxcd/flux2 updates into one PR is provided by the
-  # external "group:all" preset in github>lioramilbaum/renovate-config.
+  # external "group:all" preset in local>lioramilbaum/renovate-config.
   # It cannot be verified locally without running Renovate against the repo.
 
   # Verify each of the 2 github-releases managers targets the expected files
@@ -1916,7 +1916,7 @@ test_renovate_updates_ocm_sha256() {
       | length == 3 and all(range(1; $s | length); $s[.][0] >= $s[. - 1][1])
     ' "$df" > /dev/null || die "OCM Renovate matches overlap or are missing"
   fi
-  jq -e '(.extends // []) | index("github>lioramilbaum/renovate-config") != null' "$rv" > /dev/null \
+  jq -e '(.extends // []) | index("local>lioramilbaum/renovate-config") != null' "$rv" > /dev/null \
     || die "OCM dependencies are not grouped into one PR"
 }
 
