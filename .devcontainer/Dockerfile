@@ -9,11 +9,11 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # *_SHA256_* ARGs, in one PR (see renovate.json). Each
 # "# renovate: <tool>-linux-<arch> <version>" marker must sit directly above its
 # ARG and equal that tool's *_VERSION.
-ARG OCM_CLI_VERSION=v0.25.0
-# renovate: ocm-linux-amd64 v0.25.0
-ARG OCM_SHA256_LINUX_AMD64=070480990e27bf65d07c3a86f21d3f64b2e78a687e6b740cabad75e1b2b35f5a
-# renovate: ocm-linux-arm64 v0.25.0
-ARG OCM_SHA256_LINUX_ARM64=dd5b19d87a99797f793da1de2aaa1d7b3cc5b039088cf89c9596c0c34ecdabd0
+ARG OCM_CLI_VERSION=v0.26.0
+# renovate: ocm-linux-amd64 v0.26.0
+ARG OCM_SHA256_LINUX_AMD64=8c163a8d3e047eedffa915440a3d1423166dd33edca650e82d1dfe8df25a83ac
+# renovate: ocm-linux-arm64 v0.26.0
+ARG OCM_SHA256_LINUX_ARM64=70feeb1934a20502fa388fdd1a0f44e132770ad29622b8364e4c5a454423f0a7
 ARG KIND_VERSION=v0.33.0
 # renovate: kind-linux-amd64 v0.33.0
 ARG KIND_SHA256_LINUX_AMD64=aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
