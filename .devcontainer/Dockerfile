@@ -36,15 +36,15 @@ RUN set -eux; arch="$(dpkg --print-architecture)"; \
     ocm version; \
     kind version
 
-ARG FLUX_VERSION=v2.10.1
+ARG FLUX_VERSION=v2.10.2
 # Renovate bumps FLUX_VERSION (here and in scripts/controller.sh) and both
 # FLUX_SHA256_* ARGs in one PR (see renovate.json). Each
 # "# renovate: flux-linux-<arch> <version>" marker must sit directly above its
 # ARG and equal FLUX_VERSION.
-# renovate: flux-linux-amd64 v2.10.1
-ARG FLUX_SHA256_LINUX_AMD64=967365ff84aabc97871827ff33713ef0c09f62dd83c18759e3a5e39adcea9285
-# renovate: flux-linux-arm64 v2.10.1
-ARG FLUX_SHA256_LINUX_ARM64=da18ddb25c9614405d9e2f13ad014fd660bfcbe7218674cabf9325db73f811e2
+# renovate: flux-linux-amd64 v2.10.2
+ARG FLUX_SHA256_LINUX_AMD64=bb8d4e122bbd22224ecbbd519e0ef65d74e2468410f4293ad56926d1db769544
+# renovate: flux-linux-arm64 v2.10.2
+ARG FLUX_SHA256_LINUX_ARM64=08465ab8689552fa14cf595e83ce643f2a8576eb8b01251d7d7e5604302a82c6
 
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
