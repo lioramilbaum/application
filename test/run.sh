@@ -1363,6 +1363,13 @@ test_source_references_git_commit() {
 
   commit="$(echo "$cv_json" | jq -r '.[0].component.sources[0].access.commit')"
   assert_eq "$commit" "0123456789abcdef0123456789abcdef01234567" "source commit"
+
+  # access.commit is not signed; the label carries the same commit inside the signature
+  local label_value label_signing
+  label_value="$(echo "$cv_json" | jq -r '.[0].component.sources[0].labels[]? | select(.name=="git.lioramilbaum.github.com/commit") | .value')"
+  assert_eq "$label_value" "0123456789abcdef0123456789abcdef01234567" "source commit label"
+  label_signing="$(echo "$cv_json" | jq -r '.[0].component.sources[0].labels[]? | select(.name=="git.lioramilbaum.github.com/commit") | .signing')"
+  assert_eq "$label_signing" "true" "source commit label is signed"
 }
 
 test_build_rejects_invalid_source_commit() {
@@ -2196,8 +2203,301 @@ test_release_publishes_with_ocm_credentials() {
   assert_contains "$step" "OCM_REGISTRY_USERNAME:" || return 1
   assert_contains "$step" "OCM_REGISTRY_PASSWORD:" || return 1
   assert_contains "$step" "secrets.GITHUB_TOKEN" || return 1
-  assert_contains "$step" "make publish" || return 1
+  assert_contains "$step" "make release-publish" || return 1
   assert_not_contains "$step" "docker login" || return 1
+}
+
+# _release_cv REPO: the application component version in REPO (ctf::PATH or oci::HOST/PATH), as JSON
+_release_cv() {
+  "$OCM" --config "${TRANSFER_CONFIG:-$ROOT/transfer.ocmconfig}" get cv "$1//$ROOT_COMPONENT:$VERSION" -o json </dev/null
+}
+
+# _release_digest REPO: the hex digest the default signature covers
+_release_digest() {
+  _release_cv "$1" | jq -r '.[0].signatures[] | select(.name=="default") | .digest.value'
+}
+
+# _release_verify REPO DIGEST KEY [SOURCE_COMMIT]: release.sh verify against REPO, with TRANSFER_CONFIG from the caller
+_release_verify() {
+  local extra=()
+  [[ -z "${4:-}" ]] || extra=(SOURCE_COMMIT="$4")
+  env -u SOURCE_COMMIT ${extra[@]+"${extra[@]}"} OCM_COMPONENT_REPO="$1" COMPONENT_DIGEST="$2" VERIFY_KEY="$3" \
+    bash "$ROOT/scripts/release.sh" verify
+}
+
+# _release_http_config OUT: the publish transfer config, plus plain HTTP for the local test registry
+_release_http_config() {
+  cp "$ROOT/transfer.ocmconfig" "$1"
+  plain_http_entry "127.0.0.1:${REGISTRY_PORT}" >> "$1"
+}
+
+# _release_registry_digest TAG: the digest the local test registry serves for the component version TAG
+_release_registry_digest() {
+  curl -sI -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json' \
+    "http://127.0.0.1:${REGISTRY_PORT}/v2/${REGISTRY_PATH}/component-descriptors/github.com/lioramilbaum/application/manifests/$1" \
+    | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest" {print $2}'
+}
+
+test_release_verify_rejects_untrusted_component() {
+  local tmp="$1" key alt_key digest commit wrong dig out blob orig new
+  _build
+  bash "$ROOT/scripts/sign.sh" >/dev/null
+  key="$BUILD_DIR/keys/public.pem"
+  _wrong_verify_config "$tmp" >/dev/null
+  alt_key="$tmp/alt-keys/public.pem"
+  digest="$(_release_digest "ctf::$CTF")"
+  commit="$(_release_cv "ctf::$CTF" | jq -r '.[0].component.sources[0].access.commit')"
+  wrong="$(printf '0%.0s' {1..64})"
+
+  _release_verify "ctf::$CTF" "$digest" "$key" "$commit" >"$tmp/verify.log" 2>&1 \
+    || { cat "$tmp/verify.log" >&2; echo "  untouched component should verify" >&2; return 1; }
+  assert_eq "$(jq -r .componentDigest.value "$BUILD_DIR/release/release.json")" "$digest" "release.json digest" || return 1
+
+  if out="$(_release_verify "ctf::$CTF" "$digest" "$alt_key" "$commit" 2>&1)"; then
+    echo "  verify accepted a wrong key" >&2; return 1
+  fi
+  assert_contains "$out" "signature verification failed" || return 1
+
+  if out="$(_release_verify "ctf::$CTF" "$wrong" "$key" "$commit" 2>&1)"; then
+    echo "  verify accepted a wrong COMPONENT_DIGEST" >&2; return 1
+  fi
+  assert_contains "$out" "does not match pinned digest" || return 1
+
+  if out="$(_release_verify "ctf::$CTF" "$digest" "$key" "fedcba9876543210fedcba9876543210fedcba98" 2>&1)"; then
+    echo "  verify accepted a wrong SOURCE_COMMIT" >&2; return 1
+  fi
+  assert_contains "$out" "differs from SOURCE_COMMIT" || return 1
+
+  _tamper_descriptor "$CTF" "$VERSION" \
+    '(.component.sources[0].labels[] | select(.name=="git.lioramilbaum.github.com/commit") | .value) = "fedcba9876543210fedcba9876543210fedcba98"' \
+    "$tmp/tamper-label" || return 1
+  if out="$(_release_verify "ctf::$tmp/tamper-label" "$digest" "$key" 2>&1)"; then
+    echo "  verify accepted a changed commit label" >&2; return 1
+  fi
+  assert_contains "$out" "does not match pinned digest" || return 1
+
+  # The descriptor is intact here, so the pin passes and the download check catches the changed byte
+  dig="$(_release_cv "ctf::$CTF" | jq -r '.[0].component.resources[] | select(.name=="hello-world-manifests") | .digest.value')"
+  cp -R "$CTF" "$tmp/tamper-blob" && chmod -R u+w "$tmp/tamper-blob"
+  blob="$tmp/tamper-blob/blobs/sha256.$dig"
+  # Overwrite byte 5 with Z, or with Y when it is already Z, so the byte always changes
+  orig="$(dd if="$blob" bs=1 skip=5 count=1 2>/dev/null)"
+  if [[ "$orig" == Z ]]; then new=Y; else new=Z; fi
+  printf '%s' "$new" | dd of="$blob" bs=1 seek=5 conv=notrunc 2>/dev/null
+  [[ "$(dd if="$blob" bs=1 skip=5 count=1 2>/dev/null)" != "$orig" ]] || { echo "  tamper did not change the blob" >&2; return 1; }
+  if out="$(_release_verify "ctf::$tmp/tamper-blob" "$digest" "$key" "$commit" 2>&1)"; then
+    echo "  verify accepted an overwritten resource blob" >&2; return 1
+  fi
+  assert_contains "$out" "digest mismatch" || return 1
+}
+
+test_release_verify_rejects_swapped_image() {
+  local tmp="$1" key digest arm64 amd64 out
+  _build
+  bash "$ROOT/scripts/sign.sh" >/dev/null
+  key="$BUILD_DIR/keys/public.pem"
+  digest="$(_release_digest "ctf::$CTF")"
+  amd64="$(_release_cv "ctf::$CTF" | jq -r '.[0].component.resources[] | select(.name=="hello-world-image" and .extraIdentity.architecture=="amd64") | .access.imageReference')"
+  arm64="$(_release_cv "ctf::$CTF" | jq -r '.[0].component.resources[] | select(.name=="hello-world-image" and .extraIdentity.architecture=="arm64") | .access.imageReference')"
+  # Point the amd64 image at the arm64 image. access is outside the signed normalisation, so the signature still verifies
+  _tamper_descriptor "$CTF" "$VERSION" \
+    "(.component.resources[] | select(.name==\"hello-world-image\" and .extraIdentity.architecture==\"amd64\") | .access.imageReference) = \"$arm64\"" \
+    "$tmp/swapped-image" || return 1
+  if out="$(_release_verify "ctf::$tmp/swapped-image" "$digest" "$key" 2>&1)"; then
+    echo "  verify accepted an amd64 reference that points at the arm64 image" >&2; return 1
+  fi
+  # The failure must come from the image download, after the signature and the pin passed
+  assert_not_contains "$out" "signature verification failed" || return 1
+  assert_not_contains "$out" "does not match pinned digest" || return 1
+  assert_contains "$out" "digest mismatch" || return 1
+  assert_contains "$out" "got ${arm64##*@}" || return 1
+  assert_contains "$out" "expected ${amd64##*@}" || return 1
+}
+
+test_release_check_fails_closed() {
+  local tmp="$1" out
+  _build
+  bash "$ROOT/scripts/sign.sh" >/dev/null
+  # An unreachable registry is an error, not an empty registry: check must not print new
+  if out="$(env -u OCM_REGISTRY_USERNAME -u OCM_REGISTRY_PASSWORD OCM_REPO="oci::127.0.0.1:9/ocm" \
+      bash "$ROOT/scripts/release.sh" check 2>"$tmp/check.err")"; then
+    echo "  check succeeded against an unreachable registry" >&2; return 1
+  fi
+  assert_eq "$out" "" "check prints nothing on failure" || return 1
+  assert_contains "$(cat "$tmp/check.err")" "cannot check" || return 1
+}
+
+test_release_check_dies_on_pinned_read_error() {
+  local tmp="$1" out
+  _build
+  bash "$ROOT/scripts/sign.sh" >/dev/null
+  # The version exists, but the digest-pinned read fails with an error that is not a mismatch (a denied read here)
+  mkdir -p "$tmp/stub-bin"
+  cat > "$tmp/stub-bin/ocm" <<'OCMEOF'
+#!/usr/bin/env bash
+if [[ "$*" == *"get cv"* && "$*" == *"jsonNormalisation"* ]]; then
+  echo "Error: getting pinned component version failed: denied: requested access to the resource is denied" >&2
+  exit 1
+fi
+exec "${REAL_OCM:-ocm}" "$@"
+OCMEOF
+  chmod 0755 "$tmp/stub-bin/ocm"
+  if out="$(OCM="$tmp/stub-bin/ocm" OCM_REPO="ctf::$CTF" bash "$ROOT/scripts/release.sh" check 2>"$tmp/check.err")"; then
+    echo "  check succeeded when the pinned read failed" >&2; return 1
+  fi
+  assert_eq "$out" "" "check prints nothing on failure" || return 1
+  assert_contains "$(cat "$tmp/check.err")" "cannot check" || return 1
+  assert_not_contains "$(cat "$tmp/check.err")" "different content" || return 1
+}
+
+test_release_publish_consumed_from_registry() {
+  local tmp="$1" repo digest ociref arch want got
+  _registry_fresh "$tmp" || return $?
+  repo="oci::127.0.0.1:$REGISTRY_PORT/$REGISTRY_PATH"
+  _release_http_config "$tmp/transfer-plain-http.ocmconfig"
+  export TRANSFER_CONFIG="$tmp/transfer-plain-http.ocmconfig"
+  _build
+  bash "$ROOT/scripts/sign.sh" >/dev/null
+  digest="$(_release_digest "ctf::$CTF")"
+
+  OCM_REPO="$repo" bash "$ROOT/scripts/release.sh" publish >"$tmp/publish.log" 2>&1 \
+    || { cat "$tmp/publish.log" >&2; echo "  publish failed" >&2; return 1; }
+  _release_verify "$repo" "$digest" "$BUILD_DIR/keys/public.pem" >"$tmp/verify.log" 2>&1 \
+    || { cat "$tmp/verify.log" >&2; echo "  verify of the published component failed" >&2; return 1; }
+  assert_contains "$(ls "$BUILD_DIR/release/resources")" "hello-world-image_architecture_amd64" || return 1
+  assert_contains "$(ls "$BUILD_DIR/release/resources")" "hello-world-image_architecture_arm64" || return 1
+
+  # Each architecture reference carries the digest of its own image
+  for arch in amd64 arm64; do
+    want="$(_release_cv "ctf::$CTF" | jq -r --arg a "$arch" '.[0].component.resources[] | select(.name=="hello-world-image" and .extraIdentity.architecture==$a) | .access.imageReference | split("@")[1]')"
+    got="$(_release_cv "$repo" | jq -r --arg a "$arch" '.[0].component.resources[] | select(.name=="hello-world-image" and .extraIdentity.architecture==$a) | .access.imageReference')"
+    assert_contains "$got" "-$arch@$want" "$arch reference pins its own digest" || return 1
+  done
+
+  # Offline: copy the verified component, images included, to a CTF; stop the registry; verify with the same digest
+  # transfer.ocmconfig evaluates target.baseUrl, which a CTF target lacks: only the uploaders and plain HTTP apply here
+  plain_http_config "$tmp/plain-http.ocmconfig" "127.0.0.1:$REGISTRY_PORT"
+  ociref="$(jq -r .ociReference "$BUILD_DIR/release/release.json")"
+  "$OCM" --config "$tmp/plain-http.ocmconfig" --config "$ROOT/uploaders.ocmconfig" transfer cv "$ociref" "ctf::$tmp/offline-ctf" --recursive \
+    </dev/null >"$tmp/offline.log" 2>&1 || { cat "$tmp/offline.log" >&2; echo "  offline transfer failed" >&2; return 1; }
+  bash "$ROOT/scripts/registry.sh" stop >/dev/null 2>&1 || return 1
+  _release_verify "ctf::$tmp/offline-ctf" "$digest" "$BUILD_DIR/keys/public.pem" >"$tmp/offline-verify.log" 2>&1 \
+    || { cat "$tmp/offline-verify.log" >&2; echo "  offline verify failed" >&2; return 1; }
+  assert_eq "$(jq -r .componentDigest.value "$BUILD_DIR/release/release.json")" "$digest" "offline digest"
+}
+
+test_release_publish_refuses_to_replace_version() {
+  local tmp="$1" repo first a1 a2 b
+  _registry_fresh "$tmp" || return $?
+  repo="oci::127.0.0.1:$REGISTRY_PORT/$REGISTRY_PATH"
+  _release_http_config "$tmp/transfer-plain-http.ocmconfig"
+  export TRANSFER_CONFIG="$tmp/transfer-plain-http.ocmconfig"
+  # One key signs every build, so only the content can differ
+  bash "$ROOT/scripts/keys.sh" >/dev/null 2>&1 || return 1
+  a1="$(_build_variant "$tmp/a1" "" "")"
+  a2="$(_build_variant "$tmp/a2" "" "")"
+  # shellcheck disable=SC2016
+  b="$(_build_variant "$tmp/b" '$a # changed for the replace test' "")"
+  for ctf_dir in "$a1" "$a2" "$b"; do
+    CTF="$ctf_dir" bash "$ROOT/scripts/sign.sh" >/dev/null || return 1
+  done
+
+  OCM_REPO="$repo" CTF="$a1" bash "$ROOT/scripts/release.sh" publish >"$tmp/first.log" 2>&1 \
+    || { cat "$tmp/first.log" >&2; echo "  first publish failed" >&2; return 1; }
+  first="$(_release_registry_digest "$VERSION")"
+  [[ -n "$first" ]] || { echo "  registry serves no digest for $VERSION" >&2; return 1; }
+
+  # Identical content is a no-op: the tag keeps its digest
+  OCM_REPO="$repo" CTF="$a2" bash "$ROOT/scripts/release.sh" publish >"$tmp/same.log" 2>&1 \
+    || { cat "$tmp/same.log" >&2; echo "  republish of identical content failed" >&2; return 1; }
+  assert_contains "$(cat "$tmp/same.log")" "already published with the same content" || return 1
+  assert_eq "$(_release_registry_digest "$VERSION")" "$first" "identical republish keeps the tag" || return 1
+
+  # Changed content under the same version is refused, and the tag keeps its digest
+  if OCM_REPO="$repo" CTF="$b" bash "$ROOT/scripts/release.sh" publish >"$tmp/changed.log" 2>&1; then
+    echo "  publish replaced $VERSION with different content" >&2; return 1
+  fi
+  assert_contains "$(cat "$tmp/changed.log")" "already published with different content" || return 1
+  assert_eq "$(_release_registry_digest "$VERSION")" "$first" "changed publish leaves the tag" || return 1
+}
+
+test_release_workflow_verifies_and_attaches_trust_material() {
+  local wf="$ROOT/.github/workflows/release.yaml" names name pos prev=0 step
+  assert_not_contains "$(cat "$wf")" "oci://ghcr.io" || return 1
+
+  # Step names in file order; comment lines do not start with "- name:"
+  names="$(sed -n 's/^[[:space:]]*- name: //p' "$wf")"
+  for name in "Check release version in GHCR" "Read component digest" "Write release metadata" \
+      "Publish component to GHCR" "Verify published component" "Create GitHub release" "Cleanup signing key"; do
+    [[ "$(grep -cxF "$name" <<< "$names")" == 1 ]] || \
+      { echo "  release workflow needs exactly one step named '$name'" >&2; return 1; }
+    pos="$(grep -nxF "$name" <<< "$names" | cut -d: -f1)"
+    (( pos > prev )) || { echo "  step '$name' is out of order (want check, digest, metadata, publish, verify, create, cleanup)" >&2; return 1; }
+    prev="$pos"
+  done
+  [[ "$(tail -n 1 <<< "$names")" == "Cleanup signing key" ]] || \
+    { echo "  key cleanup must be the last step" >&2; return 1; }
+
+  # The check runs on workflow_dispatch too, so it has no if:
+  step="$(sed -n '/^[[:space:]]*- name: Check release version in GHCR$/,/^[[:space:]]*- name: /p' "$wf" | grep -v '^[[:space:]]*#')"
+  if grep -qE '^[[:space:]]*if:' <<< "$step"; then
+    echo "  the release check step must not have an if:" >&2; return 1
+  fi
+  assert_contains "$step" "make release-check" || return 1
+  # shellcheck disable=SC2016
+  assert_contains "$step" 'VERSION=${{ env.VERSION }}' || return 1
+
+  step="$(sed -n '/^[[:space:]]*- name: Read component digest$/,/^[[:space:]]*- name: /p' "$wf" | grep -v '^[[:space:]]*#')"
+  # shellcheck disable=SC2016
+  assert_contains "$step" 'echo "COMPONENT_DIGEST=$digest" >> "$GITHUB_ENV"' || return 1
+
+  step="$(sed -n '/^[[:space:]]*- name: Publish component to GHCR$/,/^[[:space:]]*- name: /p' "$wf" | grep -v '^[[:space:]]*#')"
+  # shellcheck disable=SC2016
+  assert_contains "$step" 'VERSION=${{ env.VERSION }}' || return 1
+  assert_contains "$step" "make release-publish" || return 1
+
+  step="$(sed -n '/^[[:space:]]*- name: Verify published component$/,/^[[:space:]]*- name: /p' "$wf" | grep -v '^[[:space:]]*#')"
+  assert_contains "$step" "startsWith(github.ref, 'refs/tags/v')" || return 1
+  # shellcheck disable=SC2016
+  assert_contains "$step" 'COMPONENT_DIGEST=${{ env.COMPONENT_DIGEST }}' || return 1
+  assert_contains "$step" "runCmd: make release-verify" || return 1
+  assert_not_contains "$step" "component-digest" || return 1
+
+  step="$(sed -n '/^[[:space:]]*- name: Create GitHub release$/,/^[[:space:]]*- name: /p' "$wf" | grep -v '^[[:space:]]*#')"
+  # The key is copied out of the container-owned build/release, to a runner path
+  # shellcheck disable=SC2016
+  assert_contains "$step" 'key="$RUNNER_TEMP/application-release-key.pem"' || return 1
+  # shellcheck disable=SC2016
+  assert_contains "$step" '"$key" build/release/release.json' || return 1
+  assert_not_contains "$step" "build/release/application-release-key.pem" || return 1
+  assert_contains "$step" "GITHUB_STEP_SUMMARY" || return 1
+}
+
+test_docs_document_releases() {
+  local page="$ROOT/docs/releases.md" content check
+  [[ -f "$page" ]] || { echo "  docs/releases.md is missing" >&2; return 1; }
+  [[ "$(head -n 1 "$page")" == "# Releases" ]] || { echo "  docs/releases.md must start with '# Releases'" >&2; return 1; }
+  grep -qF "](docs/releases.md)" "$ROOT/README.md" || { echo "  README does not link docs/releases.md" >&2; return 1; }
+
+  content="$(cat "$page")"
+  local checks=(
+    "release.json"
+    "make release-verify"
+    "application-release-key.pem"
+    "@jsonNormalisation.v4alpha3+sha256:"
+    "@sha256:"
+    "uploaders.ocmconfig"
+    "TrustedRoot/v1alpha1"
+    "Do not delete untagged"
+    "Product composition"
+    'semver: ">=0.1.0"'
+  )
+  for check in "${checks[@]}"; do
+    assert_contains "$content" "$check" "docs/releases.md contains: $check" || return 1
+  done
+  # The Sigstore identity is written as an escaped regex (release\.yaml), so match that text exactly
+  grep -qF 'release\.yaml@refs/tags/v' <<< "$content" || \
+    { echo "  docs/releases.md does not narrow the Sigstore identity to a release tag" >&2; return 1; }
 }
 
 test_resolvers_config_is_valid_for_ocm() {
@@ -2580,6 +2880,9 @@ test_transfer_config_routes_images_per_architecture() {
   local refs_with
   refs_with="$(jq -r '[.transformations[] | select(.type=="TransferOCIArtifact/v1alpha1") | .spec.targetResource.access.imageReference] | .[]' "$plan_with")"
   assert_contains "$refs_with" "architecture" || return 1
+  # The dry run prints the expression, not its value: the digest suffix shows up as .digest here
+  # and as a real @sha256 suffix in the published references (release publish consumed from registry)
+  assert_contains "$refs_with" ".digest" || return 1
 
   plan_without="$tmp/plan-without-config.json"
   env -u OCM_REGISTRY_USERNAME -u OCM_REGISTRY_PASSWORD \
@@ -2879,6 +3182,7 @@ test_signature_covers_normalized_descriptor() {
 pass	(.component.labels[] | select(.name=="application.lioramilbaum.github.com/tier") | .value) = "tampered"
 pass	(.component.sources[0].access.commit) = "fedcba9876543210fedcba9876543210fedcba98"
 pass	(.component.resources[] | select(.name=="hello-world-image") | .access.imageReference) |= sub("^docker.io/"; "evil.example/")
+fail	(.component.sources[0].labels[] | select(.name=="git.lioramilbaum.github.com/commit") | .value) = "fedcba9876543210fedcba9876543210fedcba98"
 fail	(.component.labels[] | select(.name=="application.lioramilbaum.github.com/tier") | .signing) = true
 fail	(.component.provider) = "github.com/someoneelse"
 fail	(.component.resources[] | select(.name=="hello-world-manifests") | .digest.value) = "0000000000000000000000000000000000000000000000000000000000000000"
@@ -9166,6 +9470,14 @@ run_test "publish rejects missing repo and config" test_publish_rejects_missing_
 run_test "registry identity derived from OCM_REPO" test_registry_identity_derived_from_ocm_repo
 run_test "registry ocmconfig is valid for ocm" test_registry_ocmconfig_is_valid_for_ocm
 run_test "release publishes with OCM credentials" test_release_publishes_with_ocm_credentials
+run_test "release verify rejects untrusted component" test_release_verify_rejects_untrusted_component
+run_test "release verify rejects swapped image" test_release_verify_rejects_swapped_image
+run_test "release check fails closed" test_release_check_fails_closed
+run_test "release check dies on pinned read error" test_release_check_dies_on_pinned_read_error
+run_test "release publish consumed from registry" test_release_publish_consumed_from_registry
+run_test "release publish refuses to replace version" test_release_publish_refuses_to_replace_version
+run_test "release workflow verifies and attaches trust material" test_release_workflow_verifies_and_attaches_trust_material
+run_test "docs document releases" test_docs_document_releases
 run_test "resolvers config is valid for ocm" test_resolvers_config_is_valid_for_ocm
 run_test "resolvers resolve component reference" test_resolvers_resolve_component_reference
 run_test "resolvers honour version constraint and order" test_resolvers_honour_version_constraint_and_order

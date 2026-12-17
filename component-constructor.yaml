@@ -14,6 +14,10 @@ components:
           type: GitHub/v1
           repoUrl: https://github.com/lioramilbaum/application
           commit: ${SOURCE_COMMIT}
+        labels:
+          - name: git.lioramilbaum.github.com/commit
+            signing: true
+            value: "${SOURCE_COMMIT}"
     resources:
       - name: hello-world-image
         extraIdentity:

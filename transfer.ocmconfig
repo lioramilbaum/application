@@ -2,6 +2,8 @@
 # Without this file, the catch-all oci uploader in uploaders.ocmconfig pushes both variants
 # to the same tag (last write wins). publish.sh loads this file before uploaders.ocmconfig,
 # so this more specific entry matches first. Apply with: TRANSFER_CONFIG=transfer.ocmconfig
+# The first entry also appends the source digest (@sha256:...), so the stored reference pins the
+# exact image bytes; a tag alone can be moved. Images without a digest keep the tag-only form.
 # The second entry covers images already inlined as LocalBlob (the bootstrap bundle); they
 # carry no toOCI() reference, so the tag comes from referenceName. OCM writes referenceName as
 # <repo>:<tag> with the digest removed (for example library/nginx:1.31-alpine). The entry splits
@@ -11,7 +13,7 @@ type: generic.config.ocm.software/v1
 configurations:
   - type: oci.uploader.transfer.config.ocm.software/v1alpha1
     match: resource.name == "hello-world-image" && !resource.access.isType("LocalBlob")
-    imageReference: '${target.baseUrl + (target.subPath == "" ? "" : "/" + target.subPath) + "/" + resource.access.toOCI().repository + ":" + resource.access.toOCI().tag + "-" + resource.extraIdentity.architecture}'
+    imageReference: '${target.baseUrl + (target.subPath == "" ? "" : "/" + target.subPath) + "/" + resource.access.toOCI().repository + ":" + resource.access.toOCI().tag + "-" + resource.extraIdentity.architecture + (resource.access.toOCI().digest == "" ? "" : "@" + resource.access.toOCI().digest)}'
   - type: oci.uploader.transfer.config.ocm.software/v1alpha1
     match: resource.name == "hello-world-image" && resource.access.isType("LocalBlob")
     imageReference: '${target.baseUrl + (target.subPath == "" ? "" : "/" + target.subPath) + "/" + resource.access.referenceName.split(":")[0] + ":" + resource.access.referenceName.split(":")[1] + "-" + resource.extraIdentity.architecture}'

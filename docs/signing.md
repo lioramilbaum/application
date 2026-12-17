@@ -43,8 +43,11 @@ Three consequences for this component:
 - `application.lioramilbaum.github.com/tier` has no `signing: true`. Anyone who can write to
   the repository can change its value and `make verify` still passes. Do not base trust
   decisions on unsigned labels. To protect a label, add `signing: true` to it before signing.
-- The `application-source` commit SHA lives in the source's `access`, so it is not signed.
-  The source entry (name, version, type) is signed; the commit reference is not.
+- The `application-source` commit SHA lives in the source's `access`, which is not signed.
+  The source entry (name, version, type) is signed. The same SHA is also a signed label,
+  `git.lioramilbaum.github.com/commit` (`signing: true`), so changing the label breaks
+  verification. The release verifier also checks that the label equals `access.commit`
+  (see [Releases](releases.md#provenance)).
 - The image `access.imageReference` is not signed, which is why transfer can rewrite
   references without breaking signatures. The image's `digest` is signed, and `manifests.sh`
   enforces it at deploy time.
