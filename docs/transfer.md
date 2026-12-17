@@ -67,15 +67,15 @@ append entries after any configured ones, so explicit configs always take priori
 Uploader configs require OCM ≥ 0.19.0; earlier versions load the config file without error but silently skip the uploader entries — the transfer proceeds without per-architecture routing.
 
 This repository ships `transfer.ocmconfig`, which routes the two `hello-world-image`
-architecture variants to distinct tags by suffixing the tag with `resource.extraIdentity.architecture`. Without it, both variants push to the same
-`nginx:1.31-alpine` tag (last write wins):
+architecture variants to distinct tags by suffixing the tag with `resource.extraIdentity.architecture`, and appends each image's digest, so every reference pins the image bytes and a moved tag cannot change them. Without it, both variants push to the same
+`nginx:1.31-alpine` tag (last write wins), and the reference carries no digest:
 
 OCM 0.25.0 and later no longer take plain HTTP from an `http://` prefix. A registry on plain HTTP, such as `localhost:5001`, needs a `plainHTTP` entry for its host in `http.config.ocm.software/v1alpha1` (see [Repository identity](local-oci-registry.md#repository-identity)).
 
 ```sh
 make transfer-plan OCM_REPO=oci::http://localhost:5001 TRANSFER_CONFIG=transfer.ocmconfig
 make publish OCM_REPO=oci::http://localhost:5001 TRANSFER_SPEC=build/transfer-plan.json
-# produces: .../library/nginx:1.31-alpine-amd64 and .../library/nginx:1.31-alpine-arm64
+# produces: .../library/nginx:1.31-alpine-amd64@sha256:<digest> and .../library/nginx:1.31-alpine-arm64@sha256:<digest>
 ```
 
 The file's second entry covers the same images after the [bootstrap bundle](bootstrap.md#the-bundle) has inlined them as `LocalBlob` resources. A `LocalBlob` has no registry reference, so that entry takes the tag from `referenceName` (`library/nginx:1.31-alpine`) and gives the same per-architecture tags. The entry assumes `referenceName` is `<repo>:<tag>` with no digest, as OCM writes it. `targetctl.sh transfer` (`make target-transfer`) uses this entry when it moves the bundle into the target registry.

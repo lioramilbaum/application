@@ -29,6 +29,7 @@ make lint      # lint shell scripts
 - [Credential system](docs/credentials.md): consumer identities and credential matching
 - [Repositories](docs/repositories.md): resolvers, resource repositories, and canonical component repositories
 - [Transfer and consumption](docs/transfer.md): transfer and transport, and consuming the component
+- [Releases](docs/releases.md): publishing and consuming a release: pinned references, release.json, the public key, online and offline verification, and the trust limits
 - [Kubernetes](docs/kubernetes.md): controller, deployer, and component discovery
 - [Controller stack](docs/controller.md): OCM controllers, kro and Flux; make controller
 - [Air-gapped target](docs/bootstrap.md): a bundle built online (make source), then the controller stack bootstrapped and the application transferred and deployed with no internet access (make target); make up runs both

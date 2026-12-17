@@ -3,7 +3,7 @@ OCM            ?= ocm
 
 export VERSION OCM
 
-.PHONY: help build sign verify resolvers manifests deploy publish transfer-plan ownership sbom product versions helm wget pki git gpg oci credentials plugin registry controller source package target target-cluster target-bootstrap target-transfer target-deploy target-down up bootstrap graph github normalisation s3 none-access lint test e2e cluster-up cluster-down e2e-run clean
+.PHONY: help build sign verify resolvers manifests deploy publish release-check release-publish release-verify transfer-plan ownership sbom product versions helm wget pki git gpg oci credentials plugin registry controller source package target target-cluster target-bootstrap target-transfer target-deploy target-down up bootstrap graph github normalisation s3 none-access lint test e2e cluster-up cluster-down e2e-run clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -29,6 +29,15 @@ deploy: build sign ## Deploy the application to the current cluster (requires KU
 
 publish: ## Transfer the CTF and copy external resources (uploaders.ocmconfig) to an OCI registry (requires OCM_REPO=...; optional OCM_REGISTRY_USERNAME/OCM_REGISTRY_PASSWORD)
 	@bash scripts/publish.sh
+
+release-check: ## Print new or same for VERSION in OCM_REPO; dies when that version is already published with different content (requires OCM_REPO=..., VERSION, a signed build/ctf; optional OCM_REGISTRY_USERNAME/OCM_REGISTRY_PASSWORD)
+	@bash scripts/release.sh check
+
+release-publish: ## Publish the signed CTF to OCM_REPO after the release check; a version already published with the same content is a no-op (requires OCM_REPO=..., VERSION)
+	@bash scripts/release.sh publish
+
+release-verify: ## Consumer side: verify the published component in OCM_COMPONENT_REPO against VERIFY_KEY and COMPONENT_DIGEST, then download its resources (requires VERSION, OCM_COMPONENT_REPO=..., VERIFY_KEY=..., COMPONENT_DIGEST=...; optional SOURCE_COMMIT)
+	@bash scripts/release.sh verify
 
 transfer-plan: ## Dry-run the publish transfer and write build/transfer-plan.json (requires OCM_REPO=...; optional TRANSFER_CONFIG=transfer.ocmconfig)
 	@TRANSFER_PLAN=1 bash scripts/publish.sh

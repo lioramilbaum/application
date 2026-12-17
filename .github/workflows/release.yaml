@@ -108,12 +108,35 @@ jobs:
             ACTIONS_ID_TOKEN_REQUEST_TOKEN
           runCmd: make sign verify
 
+      # Runs on workflow_dispatch too: a rehearsal exercises GHCR's "not found" reply without publishing
+      - name: Check release version in GHCR
+        env:
+          OCM_REGISTRY_USERNAME: ${{ github.actor }}
+          OCM_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        uses: devcontainers/ci@513af61f4de4f75d37e4438f184ba4358f0fc1ca # v0.3.1900000450
+        with:
+          push: never
+          cacheFrom: ${{ env.DEVCONTAINER_IMAGE }}:latest
+          env: |
+            VERSION=${{ env.VERSION }}
+            OCM_REPO=oci::ghcr.io/${{ github.repository_owner }}/ocm
+            OCM_REGISTRY_USERNAME
+            OCM_REGISTRY_PASSWORD
+          runCmd: make release-check
+
+      - name: Read component digest
+        run: |
+          digest="$(cat build/release/component-digest)"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::component digest is not 64 hex: $digest"; exit 1; }
+          echo "COMPONENT_DIGEST=$digest" >> "$GITHUB_ENV"
+
       - name: Write release metadata
         run: |
           jq -n \
             --arg version "$VERSION" \
             --arg sha "$GITHUB_SHA" \
-            '{version: $version, sourceRevision: $sha, rootComponent: "github.com/lioramilbaum/application"}' \
+            --arg digest "$(cat build/release/component-digest)" \
+            '{version: $version, sourceRevision: $sha, rootComponent: "github.com/lioramilbaum/application", componentDigest: $digest}' \
             > build/metadata.json
 
       - name: Upload signed component
@@ -137,19 +160,52 @@ jobs:
           push: never
           cacheFrom: ${{ env.DEVCONTAINER_IMAGE }}:latest
           env: |
-            OCM_REPO=oci://ghcr.io/${{ github.repository_owner }}/ocm
+            VERSION=${{ env.VERSION }}
+            OCM_REPO=oci::ghcr.io/${{ github.repository_owner }}/ocm
             OCM_REGISTRY_USERNAME
             OCM_REGISTRY_PASSWORD
-          runCmd: make publish
+          runCmd: make release-publish
+
+      - name: Verify published component
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          OCM_REGISTRY_USERNAME: ${{ github.actor }}
+          OCM_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        uses: devcontainers/ci@513af61f4de4f75d37e4438f184ba4358f0fc1ca # v0.3.1900000450
+        with:
+          push: never
+          cacheFrom: ${{ env.DEVCONTAINER_IMAGE }}:latest
+          env: |
+            VERSION=${{ env.VERSION }}
+            SOURCE_COMMIT=${{ github.sha }}
+            COMPONENT_DIGEST=${{ env.COMPONENT_DIGEST }}
+            OCM_COMPONENT_REPO=oci::ghcr.io/${{ github.repository_owner }}/ocm
+            VERIFY_KEY=build/keys/public.pem
+            OCM_REGISTRY_USERNAME
+            OCM_REGISTRY_PASSWORD
+          runCmd: make release-verify
 
       - name: Create GitHub release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # The container owns build/release, so the key is copied to a runner path and attached from there
+          key="$RUNNER_TEMP/application-release-key.pem"
+          cp build/keys/public.pem "$key"
+          {
+            echo "### Release $GITHUB_REF_NAME"
+            echo "- Component digest (jsonNormalisation/v4alpha3): $(cat build/release/component-digest)"
+            echo "- Public key SHA-256 (DER): $(jq -r .publicKeySHA256 build/release/release.json)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists; its assets are not changed"
+            exit 0
+          fi
           flags=(--verify-tag --generate-notes --title "$GITHUB_REF_NAME")
           [[ "$GITHUB_REF_NAME" == *-* ]] && flags+=(--prerelease)
-          gh release create "$GITHUB_REF_NAME" "${flags[@]}"
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" \
+            "$key" build/release/release.json
 
       - name: Cleanup signing key
         if: always()

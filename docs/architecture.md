@@ -160,7 +160,7 @@ The component includes a source reference (`application-source`) with:
 - **Repository URL**: the GitHub repository
 - **Commit SHA**: the exact git commit used to build the component
 
-The commit SHA is recorded in the source's `access` field, which is excluded from normalization and therefore not signed — see [Signing and verification](signing.md#signing-and-verification).
+The commit SHA is recorded in the source's `access` field, which is excluded from normalization and therefore not signed. The same SHA is also a signed label, `git.lioramilbaum.github.com/commit` (`signing: true`), so the signature binds it — see [Signing and verification](signing.md#signing-and-verification) and [Releases](releases.md#provenance).
 
 The commit SHA is determined by:
 
